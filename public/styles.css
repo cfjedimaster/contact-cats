@@ -311,11 +311,13 @@ wa-page::part(footer) {
 /* Contacts Grid */
 .contacts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   gap: var(--wa-space-m, 1rem);
 }
 
 .contact-card {
+  --spacing: var(--wa-space-m, 1rem);
+  min-width: 0;
   transition: transform 140ms ease, opacity 140ms ease;
 }
 
@@ -418,12 +420,19 @@ wa-page::part(footer) {
 
 .card-actions-row {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--wa-space-xs, 0.5rem);
   width: 100%;
 }
 
 .action-btn {
-  flex: 1;
+  flex: 1 1 6.25rem;
+}
+
+.action-btn::part(base),
+.action-btn::part(button) {
+  width: 100%;
+  padding-inline: var(--wa-space-xs, 0.5rem);
 }
 
 .saved-footer-note {
@@ -460,13 +469,9 @@ wa-page::part(footer) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--wa-space-s, 0.75rem);
   padding-top: var(--wa-space-xs, 0.5rem);
-}
-
-.pool-caption code {
-  font-size: 0.8rem;
 }
 
 .app-footer {

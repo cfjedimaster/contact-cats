@@ -230,7 +230,7 @@
               </wa-callout>
             </div>
 
-            <!-- Contacts Grid (Max 20 per page) -->
+            <!-- Contacts Grid (Max 12 per page) -->
             <div class="contacts-grid" x-show="pageContacts.length > 0">
               <template x-for="contact in pageContacts" :key="contact.resourceName">
                 <wa-card class="contact-card" :class="{ 'is-saved': contact.saved }">
@@ -243,6 +243,8 @@
                         :src="catImageUrl(contact.catId)"
                         :alt="`Square cat preview for ${contact.displayName}`"
                         loading="lazy"
+                        decoding="async"
+                        x-init="$nextTick(() => { if ($el.complete && $el.naturalWidth > 0) { contact.imageLoaded = true; contact.imageError = false; } })"
                         @load="contact.imageLoaded = true; contact.imageError = false"
                         @error="handleImageError(contact)"
                       />
@@ -342,9 +344,6 @@
 
             <!-- Bottom Pagination -->
             <div class="bottom-bar" x-show="filteredContacts.length > 0">
-              <span class="muted-text pool-caption">
-                Cat IDs pooled in batches of 100 &bull; cached per contact &bull; <code>?type=square</code>
-              </span>
               <div class="pagination-controls">
                 <wa-button
                   size="small"

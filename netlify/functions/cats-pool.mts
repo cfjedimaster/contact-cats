@@ -7,12 +7,11 @@ export default async (req: Request) => {
   const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 20), 150) : 100;
 
   try {
-    const { cats, totalAvailable } = await fetchCatPool(limit);
+    const { cats } = await fetchCatPool(limit);
     return Response.json(
       {
         cats,
         count: cats.length,
-        totalAvailable,
       },
       {
         headers: {

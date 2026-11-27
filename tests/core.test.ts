@@ -13,9 +13,12 @@ import {
 } from "../netlify/functions/_lib/google.ts";
 import {
   extractCompatibleCats,
+  fetchCatPool,
   getCatSquareUrl,
   isValidCatId,
 } from "../netlify/functions/_lib/cataas.ts";
+import catImageHandler from "../netlify/functions/cat-image.mts";
+import type { Context } from "@netlify/functions";
 
 describe("session encryption", () => {
   const secret = "test-super-secret-key-for-aes-256-gcm-encryption";
@@ -147,5 +150,96 @@ describe("CATAAS pool & ID helpers", () => {
       getCatSquareUrl("ef1jXBKVt8EjMWus"),
       "https://cataas.com/cat/ef1jXBKVt8EjMWus?type=square",
     );
+  });
+
+  it("fetchCatPool skips /api/count and falls back to skip=0 when a random skip is too sparse", async () => {
+    const originalFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+
+      if (requestedUrls.length === 1) {
+        return new Response(JSON.stringify([{ id: "onlyOneCat", mimetype: "image/jpeg" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      const fallbackCats = Array.from({ length: 25 }, (_, i) => ({
+        id: `fallbackCat${i}`,
+        mimetype: "image/jpeg",
+      }));
+      return new Response(JSON.stringify(fallbackCats), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const result = await fetchCatPool(50);
+      assert.equal(requestedUrls.some((u) => u.includes("/api/count")), false);
+      assert.equal(result.cats.length, 25);
+      if (requestedUrls.length === 2) {
+        assert.match(requestedUrls[1], /skip=0/);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("cat-image proxy function", () => {
+  const makeContext = (id: string) => ({ params: { id } }) as unknown as Context;
+
+  it("rejects invalid cat IDs with 400 and no-store", async () => {
+    const res = await catImageHandler(new Request("https://example.test/api/cats/image/bad"), makeContext("../bad"));
+    assert.equal(res.status, 400);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+  });
+
+  it("proxies valid cat images with immutable browser and Netlify durable cache headers", async () => {
+    const originalFetch = globalThis.fetch;
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+
+    globalThis.fetch = (async () =>
+      new Response(fakeJpeg, {
+        status: 200,
+        headers: {
+          "content-type": "image/jpeg",
+          "cache-control": "no-store",
+        },
+      })) as typeof fetch;
+
+    try {
+      const res = await catImageHandler(
+        new Request("https://example.test/api/cats/image/validCat123"),
+        makeContext("validCat123"),
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "image/jpeg");
+      assert.equal(res.headers.get("cache-control"), "public, max-age=86400, immutable");
+      assert.match(res.headers.get("netlify-cdn-cache-control") ?? "", /durable/);
+      assert.equal((await res.arrayBuffer()).byteLength, fakeJpeg.byteLength);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not cache upstream 404 responses", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("Not found", { status: 404 })) as typeof fetch;
+
+    try {
+      const res = await catImageHandler(
+        new Request("https://example.test/api/cats/image/missingCat123"),
+        makeContext("missingCat123"),
+      );
+      assert.equal(res.status, 404);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

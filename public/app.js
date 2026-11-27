@@ -1,6 +1,10 @@
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 12;
+const POOL_BUCKET_COUNT = 5;
 const ASSIGNMENT_STORAGE_KEY = "contact_cats_assignments_v1";
 const POOL_STORAGE_KEY = "contact_cats_pool_v1";
+const CONTACTS_STORAGE_KEY = "contact_cats_contacts_v1";
+const CONTACTS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const PREFETCH_DELAY_MS = 500;
 const SAVE_ALL_CONCURRENCY = 2;
 
 const AUTH_ERROR_MESSAGES = {
@@ -33,8 +37,11 @@ window.contactCatsApp = function contactCatsApp() {
     // CATAAS pool & cache state
     catPool: [],
     usedCatIds: new Set(),
-    poolBucket: Math.floor(Math.random() * 12),
+    prefetchedCatIds: new Set(),
+    poolBucket: Math.floor(Math.random() * POOL_BUCKET_COUNT),
     loadingPool: false,
+    poolFetchPromise: null,
+    prefetchTimer: null,
     assignments: {},
 
     // Bulk & UI state
@@ -51,7 +58,9 @@ window.contactCatsApp = function contactCatsApp() {
 
       await this.checkAuth();
       if (this.authenticated) {
-        await Promise.all([this.ensureCatPool(40), this.loadContacts()]);
+        // Warm the cat pool in parallel; assignCatsForCurrentPage awaits the shared promise if needed
+        void this.ensureCatPool(PAGE_SIZE * 2);
+        await this.loadContacts();
       }
     },
 
@@ -74,10 +83,14 @@ window.contactCatsApp = function contactCatsApp() {
       return Math.max(1, Math.ceil(this.filteredContacts.length / PAGE_SIZE));
     },
 
-    get pageContacts() {
-      const safePage = Math.min(Math.max(1, this.currentPage), this.totalPages);
+    getContactsForPage(pageNum) {
+      const safePage = Math.min(Math.max(1, pageNum), this.totalPages);
       const start = (safePage - 1) * PAGE_SIZE;
       return this.filteredContacts.slice(start, start + PAGE_SIZE);
+    },
+
+    get pageContacts() {
+      return this.getContactsForPage(this.currentPage);
     },
 
     get unsavedOnPageCount() {
@@ -108,7 +121,7 @@ window.contactCatsApp = function contactCatsApp() {
 
     catImageUrl(catId) {
       if (!catId) return "";
-      return `https://cataas.com/cat/${encodeURIComponent(catId)}?type=square`;
+      return `/api/cats/image/${encodeURIComponent(catId)}`;
     },
 
     consumeAuthErrorFromUrl() {
@@ -176,6 +189,80 @@ window.contactCatsApp = function contactCatsApp() {
       }
     },
 
+    loadContactsFromSession() {
+      try {
+        const raw = sessionStorage.getItem(CONTACTS_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return null;
+        const currentEmail = this.user?.email || "";
+        if (parsed.userEmail !== currentEmail) return null;
+        if (typeof parsed.fetchedAt !== "number" || Date.now() - parsed.fetchedAt > CONTACTS_CACHE_TTL_MS) {
+          return null;
+        }
+        if (!Array.isArray(parsed.contacts)) return null;
+        return {
+          totalContacts: typeof parsed.totalContacts === "number" ? parsed.totalContacts : parsed.contacts.length,
+          contacts: parsed.contacts,
+        };
+      } catch {
+        return null;
+      }
+    },
+
+    persistContactsToSession() {
+      try {
+        const unsavedContacts = this.contacts
+          .filter((c) => !c.saved)
+          .map((c) => ({
+            resourceName: c.resourceName,
+            displayName: c.displayName,
+            subtitle: c.subtitle,
+            email: c.email,
+            phone: c.phone,
+            organization: c.organization,
+            searchText: c.searchText,
+          }));
+        sessionStorage.setItem(
+          CONTACTS_STORAGE_KEY,
+          JSON.stringify({
+            userEmail: this.user?.email || "",
+            fetchedAt: Date.now(),
+            totalContacts: this.totalContacts,
+            contacts: unsavedContacts,
+          }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    },
+
+    clearContactsFromSession() {
+      try {
+        sessionStorage.removeItem(CONTACTS_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    },
+
+    hydrateContacts(totalContacts, rawContacts) {
+      this.totalContacts = totalContacts ?? 0;
+      this.contacts = (rawContacts || []).map((c) => {
+        const cachedCatId = this.assignments[c.resourceName] || "";
+        return {
+          ...c,
+          catId: cachedCatId,
+          imageLoaded: false,
+          imageError: false,
+          retries: 0,
+          saving: false,
+          saved: false,
+          error: "",
+        };
+      });
+      this.currentPage = 1;
+    },
+
     async checkAuth() {
       this.checkingAuth = true;
       try {
@@ -204,6 +291,7 @@ window.contactCatsApp = function contactCatsApp() {
           credentials: "same-origin",
         });
       } finally {
+        this.clearContactsFromSession();
         this.authenticated = false;
         this.user = null;
         this.contacts = [];
@@ -213,9 +301,20 @@ window.contactCatsApp = function contactCatsApp() {
       }
     },
 
-    async loadContacts() {
-      this.loadingContacts = true;
+    async loadContacts({ forceRefresh = false } = {}) {
       this.clearNotice();
+
+      if (!forceRefresh) {
+        const cached = this.loadContactsFromSession();
+        if (cached) {
+          this.hydrateContacts(cached.totalContacts, cached.contacts);
+          this.loadingContacts = false;
+          await this.assignCatsForCurrentPage();
+          return;
+        }
+      }
+
+      this.loadingContacts = true;
       try {
         const res = await fetch("/api/contacts", { credentials: "same-origin" });
         if (res.status === 401) {
@@ -227,63 +326,65 @@ window.contactCatsApp = function contactCatsApp() {
           throw new Error(data.message || "Could not fetch Google Contacts.");
         }
 
-        this.totalContacts = data.totalContacts ?? 0;
-        this.contacts = (data.contacts || []).map((c) => {
-          const cachedCatId = this.assignments[c.resourceName] || "";
-          return {
-            ...c,
-            catId: cachedCatId,
-            imageLoaded: false,
-            imageError: false,
-            retries: 0,
-            saving: false,
-            saved: false,
-            error: "",
-          };
-        });
-        this.currentPage = 1;
-        await this.assignCatsForCurrentPage();
+        this.hydrateContacts(data.totalContacts, data.contacts);
+        this.persistContactsToSession();
       } catch (err) {
         this.showNotice("danger", err instanceof Error ? err.message : "Failed to load contacts.");
+        return;
       } finally {
         this.loadingContacts = false;
       }
+
+      // Assign cats after revealing the grid so cards render immediately while images stream in
+      await this.assignCatsForCurrentPage();
     },
 
     async refreshContacts() {
-      await this.loadContacts();
+      await this.loadContacts({ forceRefresh: true });
       if (this.authenticated) {
         this.showNotice("success", "Refreshed contacts from Google.");
       }
     },
 
-    async ensureCatPool(minNeeded = 25) {
-      if (this.catPool.length >= minNeeded || this.loadingPool) return;
-      this.loadingPool = true;
-      try {
-        this.poolBucket = (this.poolBucket + 1) % 20;
-        const res = await fetch(`/api/cats/pool?limit=100&bucket=${this.poolBucket}`);
-        if (!res.ok) {
-          throw new Error("Could not fetch cat pool from CATAAS.");
-        }
-        const data = await res.json();
-        const incomingIds = (data.cats || [])
-          .map((item) => item.id)
-          .filter((id) => typeof id === "string" && id.length > 0 && !this.catPool.includes(id));
+    async ensureCatPool(minNeeded = PAGE_SIZE * 2) {
+      if (this.catPool.length >= minNeeded) return;
 
-        // Prioritize unseen cats first, then allow recycling if the user goes through hundreds
-        const unseen = incomingIds.filter((id) => !this.usedCatIds.has(id));
-        const fallback = incomingIds.filter((id) => this.usedCatIds.has(id));
-        this.catPool.push(...unseen, ...fallback);
-        this.persistPoolToSession();
-      } catch (err) {
-        this.showNotice(
-          "warning",
-          err instanceof Error ? err.message : "CATAAS is temporarily slow; try again in a moment.",
-        );
-      } finally {
-        this.loadingPool = false;
+      if (this.poolFetchPromise) {
+        await this.poolFetchPromise;
+        if (this.catPool.length >= minNeeded) return;
       }
+
+      this.loadingPool = true;
+      const fetchJob = (async () => {
+        try {
+          this.poolBucket = (this.poolBucket + 1) % POOL_BUCKET_COUNT;
+          const res = await fetch(`/api/cats/pool?limit=100&bucket=${this.poolBucket}`);
+          if (!res.ok) {
+            throw new Error("Could not fetch cat pool from CATAAS.");
+          }
+          const data = await res.json();
+          const incomingIds = (data.cats || [])
+            .map((item) => item.id)
+            .filter((id) => typeof id === "string" && id.length > 0 && !this.catPool.includes(id));
+
+          // Prioritize unseen cats first, then allow recycling if the user goes through hundreds
+          const unseen = incomingIds.filter((id) => !this.usedCatIds.has(id));
+          const fallback = incomingIds.filter((id) => this.usedCatIds.has(id));
+          this.catPool.push(...unseen, ...fallback);
+          this.persistPoolToSession();
+        } catch (err) {
+          this.showNotice(
+            "warning",
+            err instanceof Error ? err.message : "CATAAS is temporarily slow; try again in a moment.",
+          );
+        } finally {
+          this.loadingPool = false;
+          this.poolFetchPromise = null;
+        }
+      })();
+
+      this.poolFetchPromise = fetchJob;
+      await fetchJob;
     },
 
     popNextCatId(excludeIds = new Set()) {
@@ -295,19 +396,18 @@ window.contactCatsApp = function contactCatsApp() {
       return catId;
     },
 
-    async assignCatsForCurrentPage() {
-      const visible = this.pageContacts;
-      const missing = visible.filter((c) => !c.catId && !c.saved);
-      if (missing.length === 0) return;
+    async assignCatsForContacts(targets) {
+      const missing = targets.filter((c) => !c.catId && !c.saved);
+      if (missing.length === 0) return false;
 
-      await this.ensureCatPool(missing.length + 15);
-      const visibleIds = new Set(visible.map((c) => c.catId).filter(Boolean));
+      await this.ensureCatPool(missing.length + PAGE_SIZE);
+      const usedOnPage = new Set(targets.map((c) => c.catId).filter(Boolean));
       let changed = false;
 
       for (const contact of missing) {
-        const nextId = this.popNextCatId(visibleIds);
+        const nextId = this.popNextCatId(usedOnPage);
         if (!nextId) break;
-        visibleIds.add(nextId);
+        usedOnPage.add(nextId);
         contact.catId = nextId;
         contact.imageLoaded = false;
         contact.imageError = false;
@@ -318,6 +418,40 @@ window.contactCatsApp = function contactCatsApp() {
 
       if (changed) {
         this.persistAssignments();
+      }
+      return changed;
+    },
+
+    async assignCatsForCurrentPage() {
+      await this.assignCatsForContacts(this.pageContacts);
+      this.scheduleNextPagePrefetch();
+    },
+
+    scheduleNextPagePrefetch() {
+      if (this.prefetchTimer) {
+        clearTimeout(this.prefetchTimer);
+        this.prefetchTimer = null;
+      }
+      if (this.currentPage >= this.totalPages) return;
+      this.prefetchTimer = setTimeout(() => {
+        this.prefetchTimer = null;
+        void this.prefetchNextPage();
+      }, PREFETCH_DELAY_MS);
+    },
+
+    async prefetchNextPage() {
+      if (!this.authenticated || this.currentPage >= this.totalPages) return;
+      const nextContacts = this.getContactsForPage(this.currentPage + 1);
+      if (nextContacts.length === 0) return;
+
+      await this.assignCatsForContacts(nextContacts);
+
+      for (const contact of nextContacts) {
+        if (!contact.catId || contact.saved || this.prefetchedCatIds.has(contact.catId)) continue;
+        this.prefetchedCatIds.add(contact.catId);
+        const img = new Image();
+        img.decoding = "async";
+        img.src = this.catImageUrl(contact.catId);
       }
     },
 
@@ -337,6 +471,7 @@ window.contactCatsApp = function contactCatsApp() {
       if (pruned > 0) {
         this.contacts = remaining;
         this.persistAssignments();
+        this.persistContactsToSession();
       }
       return pruned;
     },
@@ -364,7 +499,7 @@ window.contactCatsApp = function contactCatsApp() {
 
     async newCatFor(contact) {
       if (contact.saved || contact.saving || this.bulkSaving) return;
-      await this.ensureCatPool(15);
+      await this.ensureCatPool(PAGE_SIZE);
       const visibleIds = new Set(this.pageContacts.map((c) => c.catId).filter(Boolean));
       const nextId = this.popNextCatId(visibleIds);
       if (!nextId) {
@@ -394,7 +529,7 @@ window.contactCatsApp = function contactCatsApp() {
       const targets = this.pageContacts.filter((c) => !c.saved && !c.saving);
       if (targets.length === 0) return;
 
-      await this.ensureCatPool(targets.length + 15);
+      await this.ensureCatPool(targets.length + PAGE_SIZE);
       const currentVisibleIds = new Set(targets.map((c) => c.catId).filter(Boolean));
 
       for (const contact of targets) {
@@ -445,6 +580,7 @@ window.contactCatsApp = function contactCatsApp() {
         contact.saved = true;
         delete this.assignments[contact.resourceName];
         this.persistAssignments();
+        this.persistContactsToSession();
         return true;
       } catch (err) {
         contact.error = err instanceof Error ? err.message : "Failed to save cat photo.";
@@ -515,6 +651,7 @@ window.contactCatsApp = function contactCatsApp() {
     },
 
     handleSessionExpired() {
+      this.clearContactsFromSession();
       this.authenticated = false;
       this.user = null;
       this.bulkSaving = false;

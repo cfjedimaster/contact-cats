@@ -5,10 +5,11 @@ A Netlify-hosted web app built with **Web Awesome**, **Alpine.js**, and **Netlif
 ## Features
 
 - **Google OAuth + People API:** Server-side OAuth 2.0 flow with an AES-256-GCM encrypted HTTP-only session cookie. Automatically filters out contacts that already have a real photo (while including contacts with only Google's `default: true` monogram avatar).
-- **Polite CATAAS Usage:**
-  - Pulls batches of 100 JPEG/PNG cat IDs via `GET /api/cats/pool` (proxying CATAAS `/api/cats` behind Netlify CDN caching).
-  - Displays at most **20 contacts per page** with native `loading="lazy"` on `https://cataas.com/cat/{id}?type=square`.
-  - Caches contact-to-cat assignments in `localStorage` so reloading, paginating, or filtering never re-requests cats.
+- **Polite CATAAS Usage & Caching:**
+  - Pulls batches of 100 JPEG/PNG cat IDs via `GET /api/cats/pool` (proxying CATAAS `/api/cats` behind Netlify durable CDN caching).
+  - Proxies square cat images through `GET /api/cats/image/:id` with immutable browser caching (`max-age=86400`) and 7-day Netlify durable CDN caching (overriding CATAAS's `Cache-Control: no-store`).
+  - Displays **12 contacts per page** with background prefetching for the next page so paging back and forth is instant.
+  - Caches contact-to-cat assignments in `localStorage` and the contacts list in `sessionStorage` (10 min TTL; bypassed by **Refresh**).
 - **Per-Card & Bulk Controls:**
   - Instant search across all photo-less contacts (name, email, phone, company).
   - **New Cat** and **Approve** per contact card.

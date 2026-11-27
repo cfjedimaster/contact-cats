@@ -2,6 +2,17 @@ export const CATAAS_BASE = "https://cataas.com";
 const CAT_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/jpg", "image/png"]);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB safety cap
+const DEFAULT_MAX_SKIP = 1500;
+
+export class CataasHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "CataasHttpError";
+    this.status = status;
+  }
+}
 
 export interface RawCataasRecord {
   id?: string;
@@ -58,33 +69,9 @@ export function shuffleArray<T>(items: T[]): T[] {
   return copy;
 }
 
-export async function fetchCatPool(limit = 100): Promise<{
-  cats: CatPoolItem[];
-  totalAvailable: number;
-}> {
-  const safeLimit = Math.min(Math.max(limit, 20), 150);
-
-  let totalAvailable = 1000;
-  try {
-    const countRes = await fetch(`${CATAAS_BASE}/api/count`, {
-      headers: { accept: "application/json" },
-    });
-    if (countRes.ok) {
-      const countJson = (await countRes.json()) as { count?: number; number?: number };
-      const parsed = countJson.count ?? countJson.number;
-      if (typeof parsed === "number" && parsed > safeLimit) {
-        totalAvailable = parsed;
-      }
-    }
-  } catch {
-    // Fall back to default catalog estimate if /api/count is temporarily unavailable
-  }
-
-  const maxSkip = Math.max(0, totalAvailable - safeLimit);
-  const skip = maxSkip > 0 ? Math.floor(Math.random() * maxSkip) : 0;
-
+async function fetchCatListPage(limit: number, skip: number): Promise<CatPoolItem[]> {
   const listUrl = new URL(`${CATAAS_BASE}/api/cats`);
-  listUrl.searchParams.set("limit", String(safeLimit));
+  listUrl.searchParams.set("limit", String(limit));
   listUrl.searchParams.set("skip", String(skip));
 
   const listRes = await fetch(listUrl, {
@@ -92,14 +79,64 @@ export async function fetchCatPool(limit = 100): Promise<{
   });
 
   if (!listRes.ok) {
-    throw new Error(`CATAAS /api/cats returned ${listRes.status}`);
+    throw new CataasHttpError(listRes.status, `CATAAS /api/cats returned ${listRes.status}`);
   }
 
   const rawRecords = (await listRes.json()) as RawCataasRecord[];
-  const compatible = extractCompatibleCats(Array.isArray(rawRecords) ? rawRecords : []);
+  return extractCompatibleCats(Array.isArray(rawRecords) ? rawRecords : []);
+}
+
+export async function fetchCatPool(limit = 100): Promise<{
+  cats: CatPoolItem[];
+}> {
+  const safeLimit = Math.min(Math.max(limit, 20), 150);
+  const skip = Math.floor(Math.random() * DEFAULT_MAX_SKIP);
+
+  let compatible = await fetchCatListPage(safeLimit, skip);
+  if (compatible.length < Math.min(20, safeLimit) && skip > 0) {
+    // Fallback to the beginning of the catalog if random skip overshot
+    compatible = await fetchCatListPage(safeLimit, 0);
+  }
+
   return {
     cats: shuffleArray(compatible),
-    totalAvailable,
+  };
+}
+
+export async function fetchSquareCatImage(catId: string): Promise<{
+  data: ArrayBuffer;
+  contentType: string;
+  bytes: number;
+}> {
+  if (!isValidCatId(catId)) {
+    throw new CataasHttpError(400, "Invalid catId");
+  }
+
+  const res = await fetch(getCatSquareUrl(catId));
+  if (!res.ok) {
+    throw new CataasHttpError(res.status, `Failed to fetch cat image from CATAAS (${res.status})`);
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!isSupportedMimeType(contentType)) {
+    throw new CataasHttpError(
+      415,
+      `Unsupported cat image format (${contentType || "unknown"}); Google Contacts requires JPEG or PNG`,
+    );
+  }
+
+  const data = await res.arrayBuffer();
+  if (data.byteLength === 0) {
+    throw new CataasHttpError(502, "CATAAS returned an empty image");
+  }
+  if (data.byteLength > MAX_IMAGE_BYTES) {
+    throw new CataasHttpError(413, "Cat image exceeds 5 MB upload limit");
+  }
+
+  return {
+    data,
+    contentType: contentType.split(";")[0].trim().toLowerCase(),
+    bytes: data.byteLength,
   };
 }
 
@@ -108,31 +145,10 @@ export async function fetchSquareCatBase64(catId: string): Promise<{
   contentType: string;
   bytes: number;
 }> {
-  if (!isValidCatId(catId)) {
-    throw new Error("Invalid catId");
-  }
-
-  const res = await fetch(getCatSquareUrl(catId));
-  if (!res.ok) {
-    throw new Error(`Failed to fetch cat image from CATAAS (${res.status})`);
-  }
-
-  const contentType = res.headers.get("content-type") ?? "";
-  if (!isSupportedMimeType(contentType)) {
-    throw new Error(`Unsupported cat image format (${contentType || "unknown"}); Google Contacts requires JPEG or PNG`);
-  }
-
-  const arrayBuffer = await res.arrayBuffer();
-  if (arrayBuffer.byteLength === 0) {
-    throw new Error("CATAAS returned an empty image");
-  }
-  if (arrayBuffer.byteLength > MAX_IMAGE_BYTES) {
-    throw new Error("Cat image exceeds 5 MB upload limit");
-  }
-
+  const { data, contentType, bytes } = await fetchSquareCatImage(catId);
   return {
-    base64: Buffer.from(arrayBuffer).toString("base64"),
-    contentType: contentType.split(";")[0].trim().toLowerCase(),
-    bytes: arrayBuffer.byteLength,
+    base64: Buffer.from(data).toString("base64"),
+    contentType,
+    bytes,
   };
 }
