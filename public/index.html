@@ -16,7 +16,7 @@
   <script src="/app.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3/dist/cdn.min.js"></script>
 </head>
-<body x-data="contactCatsApp()" x-init="init()">
+<body x-data="contactCatsApp()">
   <wa-page>
     <!-- Header -->
     <header slot="header" class="app-header">
@@ -242,9 +242,8 @@
                         :class="{ 'is-loaded': contact.imageLoaded }"
                         :src="catImageUrl(contact.catId)"
                         :alt="`Square cat preview for ${contact.displayName}`"
-                        loading="lazy"
                         decoding="async"
-                        x-init="$nextTick(() => { if ($el.complete && $el.naturalWidth > 0) { contact.imageLoaded = true; contact.imageError = false; } })"
+                        x-effect="syncImageLoaded($el, contact)"
                         @load="contact.imageLoaded = true; contact.imageError = false"
                         @error="handleImageError(contact)"
                       />

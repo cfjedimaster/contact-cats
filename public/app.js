@@ -21,6 +21,7 @@ const AUTH_ERROR_MESSAGES = {
 window.contactCatsApp = function contactCatsApp() {
   return {
     // Auth state
+    initialized: false,
     checkingAuth: true,
     authenticated: false,
     user: null,
@@ -29,6 +30,7 @@ window.contactCatsApp = function contactCatsApp() {
 
     // Contacts state
     loadingContacts: false,
+    contactsLoadSeq: 0,
     totalContacts: 0,
     contacts: [],
     searchQuery: "",
@@ -52,6 +54,9 @@ window.contactCatsApp = function contactCatsApp() {
     notice: { variant: "success", message: "" },
 
     async init() {
+      if (this.initialized) return;
+      this.initialized = true;
+
       this.consumeAuthErrorFromUrl();
       this.loadAssignmentsFromStorage();
       this.loadPoolFromSession();
@@ -122,6 +127,23 @@ window.contactCatsApp = function contactCatsApp() {
     catImageUrl(catId) {
       if (!catId) return "";
       return `/api/cats/image/${encodeURIComponent(catId)}`;
+    },
+
+    syncImageLoaded(el, contact) {
+      const expectedSrc = this.catImageUrl(contact.catId);
+      const isLoaded = contact.imageLoaded;
+      if (!expectedSrc || isLoaded) return;
+      this.$nextTick(() => {
+        if (
+          el.isConnected &&
+          el.getAttribute("src") === expectedSrc &&
+          el.complete &&
+          el.naturalWidth > 0
+        ) {
+          contact.imageLoaded = true;
+          contact.imageError = false;
+        }
+      });
     },
 
     consumeAuthErrorFromUrl() {
@@ -246,13 +268,16 @@ window.contactCatsApp = function contactCatsApp() {
     },
 
     hydrateContacts(totalContacts, rawContacts) {
+      const previousByKey = new Map(this.contacts.map((c) => [c.resourceName, c]));
       this.totalContacts = totalContacts ?? 0;
       this.contacts = (rawContacts || []).map((c) => {
         const cachedCatId = this.assignments[c.resourceName] || "";
+        const prev = previousByKey.get(c.resourceName);
+        const sameLoadedImage = Boolean(prev && cachedCatId && prev.catId === cachedCatId && prev.imageLoaded);
         return {
           ...c,
           catId: cachedCatId,
-          imageLoaded: false,
+          imageLoaded: sameLoadedImage,
           imageError: false,
           retries: 0,
           saving: false,
@@ -302,6 +327,7 @@ window.contactCatsApp = function contactCatsApp() {
     },
 
     async loadContacts({ forceRefresh = false } = {}) {
+      const seq = ++this.contactsLoadSeq;
       this.clearNotice();
 
       if (!forceRefresh) {
@@ -317,11 +343,13 @@ window.contactCatsApp = function contactCatsApp() {
       this.loadingContacts = true;
       try {
         const res = await fetch("/api/contacts", { credentials: "same-origin" });
+        if (seq !== this.contactsLoadSeq) return;
         if (res.status === 401) {
           this.handleSessionExpired();
           return;
         }
         const data = await res.json();
+        if (seq !== this.contactsLoadSeq) return;
         if (!res.ok) {
           throw new Error(data.message || "Could not fetch Google Contacts.");
         }
@@ -329,12 +357,16 @@ window.contactCatsApp = function contactCatsApp() {
         this.hydrateContacts(data.totalContacts, data.contacts);
         this.persistContactsToSession();
       } catch (err) {
+        if (seq !== this.contactsLoadSeq) return;
         this.showNotice("danger", err instanceof Error ? err.message : "Failed to load contacts.");
         return;
       } finally {
-        this.loadingContacts = false;
+        if (seq === this.contactsLoadSeq) {
+          this.loadingContacts = false;
+        }
       }
 
+      if (seq !== this.contactsLoadSeq) return;
       // Assign cats after revealing the grid so cards render immediately while images stream in
       await this.assignCatsForCurrentPage();
     },
@@ -516,8 +548,13 @@ window.contactCatsApp = function contactCatsApp() {
 
     async handleImageError(contact) {
       if (contact.retries < 2) {
+        const failedCatId = contact.catId;
         contact.retries++;
         await this.newCatFor(contact);
+        if (contact.catId === failedCatId) {
+          contact.imageLoaded = false;
+          contact.imageError = true;
+        }
       } else {
         contact.imageLoaded = false;
         contact.imageError = true;
