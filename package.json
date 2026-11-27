@@ -1,0 +1,19 @@
+{
+  "name": "contact-cats",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Assign square cat photos from CATAAS to Google Contacts that do not have a photo.",
+  "scripts": {
+    "dev": "netlify dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@netlify/functions": "^3.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

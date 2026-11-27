@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en" class="wa-cloak wa-theme-default wa-palette-default wa-brand-blue">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Contact Cats — Give Photo-less Google Contacts a Cat Avatar</title>
+
+  <!-- Web Awesome v3 (jsDelivr CDN - dist-cdn build) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@awesome.me/webawesome@3/dist-cdn/styles/webawesome.css" />
+  <script type="module" src="https://cdn.jsdelivr.net/npm/@awesome.me/webawesome@3/dist-cdn/webawesome.loader.js"></script>
+
+  <!-- App Styles -->
+  <link rel="stylesheet" href="/styles.css" />
+
+  <!-- Alpine.js v3 -->
+  <script src="/app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3/dist/cdn.min.js"></script>
+</head>
+<body x-data="contactCatsApp()" x-init="init()">
+  <wa-page>
+    <!-- Header -->
+    <header slot="header" class="app-header">
+      <div class="app-container header-inner">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <wa-icon name="cat" label="Contact Cats"></wa-icon>
+          </div>
+          <div>
+            <h1 class="brand-title">Contact Cats</h1>
+            <p class="brand-subtitle">Give photo-less Google Contacts a square cat avatar</p>
+          </div>
+        </div>
+
+        <div class="header-actions" x-show="authenticated" x-cloak>
+          <wa-badge variant="neutral" pill class="stats-badge" x-show="!loadingContacts">
+            <span x-text="`${remainingWithoutPhotoCount} without photos · ${totalContacts} total`"></span>
+          </wa-badge>
+
+          <div class="user-menu">
+            <template x-if="user?.picture">
+              <img :src="user.picture" :alt="user.name" class="user-avatar" referrerpolicy="no-referrer" />
+            </template>
+            <template x-if="!user?.picture">
+              <div class="user-avatar user-avatar-fallback" x-text="userInitials"></div>
+            </template>
+            <span class="user-email" x-text="user?.email || user?.name"></span>
+            <wa-button size="small" variant="neutral" appearance="outlined" @click="logout()" :disabled="loggingOut">
+              <wa-icon slot="start" name="right-from-bracket"></wa-icon>
+              Sign out
+            </wa-button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="app-main">
+      <div class="app-container">
+
+        <!-- Auth / Session Error Callout -->
+        <div class="banner-slot" x-show="authErrorMessage" x-cloak>
+          <wa-callout variant="danger">
+            <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
+            <div class="callout-row">
+              <span x-text="authErrorMessage"></span>
+              <wa-button size="small" variant="neutral" appearance="plain" @click="authErrorMessage = ''">Dismiss</wa-button>
+            </div>
+          </wa-callout>
+        </div>
+
+        <!-- Initial Auth Check Spinner -->
+        <section class="center-state" x-show="checkingAuth">
+          <wa-spinner style="font-size: 2.25rem;"></wa-spinner>
+          <p class="muted-text">Checking your Google session...</p>
+        </section>
+
+        <!-- Unauthenticated Landing View -->
+        <section class="landing-wrap" x-show="!checkingAuth && !authenticated" x-cloak>
+          <wa-card class="landing-card">
+            <div class="landing-content">
+              <div class="hero-icon-frame" aria-hidden="true">
+                <wa-icon name="cat" label="Cat"></wa-icon>
+              </div>
+
+              <div class="landing-copy">
+                <h2>Every contact deserves a cat.</h2>
+                <p class="muted-text">
+                  Sign in with Google to find all your contacts without a profile picture, preview square cat photos from
+                  <a href="https://cataas.com/" target="_blank" rel="noopener noreferrer">CATAAS</a>,
+                  and approve only the ones you want to save.
+                </p>
+              </div>
+
+              <wa-callout variant="neutral" class="privacy-callout">
+                <wa-icon slot="icon" name="shield-halved"></wa-icon>
+                <div>
+                  <strong>Nothing is modified automatically.</strong>
+                  <div>We request Google Contacts access only to list photo-less contacts and upload cat photos you explicitly approve. Your contacts are never stored on our servers.</div>
+                </div>
+              </wa-callout>
+
+              <wa-button
+                class="google-signin-btn"
+                variant="brand"
+                appearance="accent"
+                size="large"
+                href="/api/auth/login"
+              >
+                <wa-icon slot="start" name="right-to-bracket"></wa-icon>
+                Sign in with Google
+              </wa-button>
+            </div>
+          </wa-card>
+        </section>
+
+        <!-- Authenticated Workspace -->
+        <section class="workspace" x-show="!checkingAuth && authenticated" x-cloak>
+
+          <!-- Loading Contacts -->
+          <div class="center-state" x-show="loadingContacts">
+            <wa-spinner style="font-size: 2.25rem;"></wa-spinner>
+            <p class="muted-text">Loading your Google Contacts and finding everyone without a photo...</p>
+          </div>
+
+          <!-- Contacts Loaded -->
+          <div class="workspace-stack" x-show="!loadingContacts">
+
+            <!-- Toolbar Card -->
+            <wa-card class="toolbar-card">
+              <div class="toolbar-top">
+                <wa-input
+                  class="search-input"
+                  placeholder="Search contacts without photos (name, email, company)..."
+                  with-clear
+                  :value="searchQuery"
+                  @input="onSearchInput($event.target.value)"
+                  @wa-clear="onSearchInput('')"
+                >
+                  <wa-icon slot="start" name="magnifying-glass"></wa-icon>
+                </wa-input>
+
+                <div class="bulk-actions">
+                  <wa-button
+                    variant="neutral"
+                    appearance="outlined"
+                    size="small"
+                    @click="refreshContacts()"
+                    :disabled="bulkSaving || loadingContacts"
+                    title="Reload contacts from Google"
+                  >
+                    <wa-icon slot="start" name="rotate"></wa-icon>
+                    Refresh
+                  </wa-button>
+
+                  <wa-button
+                    variant="neutral"
+                    appearance="outlined"
+                    size="small"
+                    @click="regenerateAll()"
+                    :disabled="unsavedOnPageCount === 0 || regenCooldown || bulkSaving || loadingPool"
+                  >
+                    <wa-icon slot="start" name="shuffle"></wa-icon>
+                    <span x-text="regenCooldown ? 'Regenerated! (2s)' : 'Regenerate All'"></span>
+                  </wa-button>
+
+                  <wa-button
+                    variant="brand"
+                    appearance="accent"
+                    size="small"
+                    @click="openSaveAllDialog()"
+                    :disabled="unsavedOnPageCount === 0 || bulkSaving"
+                  >
+                    <wa-icon slot="start" name="check-double"></wa-icon>
+                    <span x-text="`Save All (${unsavedOnPageCount})`"></span>
+                  </wa-button>
+                </div>
+              </div>
+
+              <div class="toolbar-bottom">
+                <div class="summary-group">
+                  <span class="muted-text" x-text="showingSummary"></span>
+                  <wa-badge variant="success" pill x-show="savedOnPageCount > 0">
+                    <span x-text="`${savedOnPageCount} saved on this page (clears on filter/page change)`"></span>
+                  </wa-badge>
+                </div>
+
+                <div class="pagination-controls">
+                  <wa-button
+                    size="small"
+                    variant="neutral"
+                    appearance="outlined"
+                    @click="changePage(-1)"
+                    :disabled="currentPage <= 1 || bulkSaving"
+                  >
+                    <wa-icon slot="start" name="chevron-left"></wa-icon>
+                    Prev
+                  </wa-button>
+                  <span class="page-label" x-text="`Page ${currentPage} of ${totalPages}`"></span>
+                  <wa-button
+                    size="small"
+                    variant="neutral"
+                    appearance="outlined"
+                    @click="changePage(1)"
+                    :disabled="currentPage >= totalPages || bulkSaving"
+                  >
+                    Next
+                    <wa-icon slot="end" name="chevron-right"></wa-icon>
+                  </wa-button>
+                </div>
+              </div>
+
+              <!-- Bulk Save Progress Bar -->
+              <div class="bulk-progress" x-show="bulkSaving" x-cloak>
+                <div class="bulk-progress-header">
+                  <span x-text="`Saving ${bulkCompleted} of ${bulkTotal} cat photos to Google Contacts...`"></span>
+                  <span class="mono-num" x-text="`${bulkProgressPercent}%`"></span>
+                </div>
+                <wa-progress-bar :value="bulkProgressPercent"></wa-progress-bar>
+              </div>
+            </wa-card>
+
+            <!-- Status / Feedback Callout -->
+            <div x-show="notice.message" x-cloak>
+              <wa-callout :variant="notice.variant">
+                <wa-icon slot="icon" :name="notice.variant === 'danger' ? 'circle-exclamation' : notice.variant === 'warning' ? 'triangle-exclamation' : 'circle-check'"></wa-icon>
+                <div class="callout-row">
+                  <span x-text="notice.message"></span>
+                  <wa-button size="small" variant="neutral" appearance="plain" @click="clearNotice()">Dismiss</wa-button>
+                </div>
+              </wa-callout>
+            </div>
+
+            <!-- Contacts Grid (Max 20 per page) -->
+            <div class="contacts-grid" x-show="pageContacts.length > 0">
+              <template x-for="contact in pageContacts" :key="contact.resourceName">
+                <wa-card class="contact-card" :class="{ 'is-saved': contact.saved }">
+                  <!-- Square Cat Photo Preview -->
+                  <div slot="media" class="cat-media-frame">
+                    <template x-if="contact.catId">
+                      <img
+                        class="cat-image"
+                        :class="{ 'is-loaded': contact.imageLoaded }"
+                        :src="catImageUrl(contact.catId)"
+                        :alt="`Square cat preview for ${contact.displayName}`"
+                        loading="lazy"
+                        @load="contact.imageLoaded = true; contact.imageError = false"
+                        @error="handleImageError(contact)"
+                      />
+                    </template>
+
+                    <!-- Loading Spinner while image or pool loads -->
+                    <div class="media-overlay media-loading" x-show="!contact.imageLoaded && !contact.imageError">
+                      <wa-spinner></wa-spinner>
+                    </div>
+
+                    <!-- Fallback if CATAAS image fails -->
+                    <div class="media-overlay media-error" x-show="contact.imageError" x-cloak>
+                      <wa-icon name="cat"></wa-icon>
+                      <span>Cat wandered off</span>
+                      <wa-button size="small" variant="neutral" appearance="outlined" @click="newCatFor(contact)">Try another</wa-button>
+                    </div>
+
+                    <!-- Uploading overlay -->
+                    <div class="media-overlay media-saving" x-show="contact.saving" x-cloak>
+                      <wa-spinner></wa-spinner>
+                      <span>Uploading...</span>
+                    </div>
+
+                    <!-- Saved pill overlay -->
+                    <div class="saved-pill" x-show="contact.saved" x-cloak>
+                      <wa-badge variant="success" pill>
+                        <wa-icon name="check"></wa-icon>
+                        Saved
+                      </wa-badge>
+                    </div>
+                  </div>
+
+                  <!-- Contact Metadata -->
+                  <div class="contact-info">
+                    <h3 class="contact-name" :title="contact.displayName" x-text="contact.displayName"></h3>
+                    <p class="contact-subtitle" :title="contact.subtitle" x-text="contact.subtitle"></p>
+                    <p class="contact-error" x-show="contact.error" x-text="contact.error"></p>
+                  </div>
+
+                  <!-- Card Footer Actions -->
+                  <div slot="footer" class="card-actions">
+                    <template x-if="!contact.saved">
+                      <div class="card-actions-row">
+                        <wa-button
+                          size="small"
+                          variant="neutral"
+                          appearance="outlined"
+                          class="action-btn"
+                          @click="newCatFor(contact)"
+                          :disabled="contact.saving || bulkSaving"
+                        >
+                          <wa-icon slot="start" name="arrows-rotate"></wa-icon>
+                          New Cat
+                        </wa-button>
+                        <wa-button
+                          size="small"
+                          variant="brand"
+                          appearance="accent"
+                          class="action-btn"
+                          @click="approveContact(contact)"
+                          :disabled="contact.saving || bulkSaving || !contact.catId"
+                        >
+                          <wa-icon slot="start" name="check"></wa-icon>
+                          Approve
+                        </wa-button>
+                      </div>
+                    </template>
+
+                    <template x-if="contact.saved">
+                      <div class="saved-footer-note">
+                        <wa-icon name="circle-check"></wa-icon>
+                        <span>Photo updated in Google</span>
+                      </div>
+                    </template>
+                  </div>
+                </wa-card>
+              </template>
+            </div>
+
+            <!-- Empty State -->
+            <wa-card class="empty-card" x-show="pageContacts.length === 0" x-cloak>
+              <div class="empty-content">
+                <wa-icon name="cat" style="font-size: 2.5rem; color: var(--wa-color-brand-fill-loud);"></wa-icon>
+                <h3 x-text="contacts.length === 0 ? 'All your contacts have photos!' : 'No matching photo-less contacts'"></h3>
+                <p class="muted-text" x-text="contacts.length === 0 ? 'Every contact in your Google account already has a profile picture.' : `No photo-less contacts matched &quot;${searchQuery}&quot;.`"></p>
+                <wa-button
+                  x-show="searchQuery"
+                  size="small"
+                  variant="neutral"
+                  appearance="outlined"
+                  @click="onSearchInput('')"
+                >
+                  Clear search
+                </wa-button>
+              </div>
+            </wa-card>
+
+            <!-- Bottom Pagination -->
+            <div class="bottom-bar" x-show="filteredContacts.length > 0">
+              <span class="muted-text pool-caption">
+                Cat IDs pooled in batches of 100 &bull; cached per contact &bull; <code>?type=square</code>
+              </span>
+              <div class="pagination-controls">
+                <wa-button
+                  size="small"
+                  variant="neutral"
+                  appearance="outlined"
+                  @click="changePage(-1)"
+                  :disabled="currentPage <= 1 || bulkSaving"
+                >
+                  <wa-icon slot="start" name="chevron-left"></wa-icon>
+                  Prev
+                </wa-button>
+                <span class="page-label" x-text="`Page ${currentPage} of ${totalPages}`"></span>
+                <wa-button
+                  size="small"
+                  variant="neutral"
+                  appearance="outlined"
+                  @click="changePage(1)"
+                  :disabled="currentPage >= totalPages || bulkSaving"
+                >
+                  Next
+                  <wa-icon slot="end" name="chevron-right"></wa-icon>
+                </wa-button>
+              </div>
+            </div>
+
+          </div>
+        </section>
+
+      </div>
+    </main>
+
+    <!-- Footer -->
+    <footer slot="footer" class="app-footer">
+      <div class="app-container footer-inner">
+        <span>
+          Created by <a href="https://www.raymondcamden.com/" target="_blank" rel="noopener noreferrer">Raymond Camden</a>
+          &bull;
+          Cat images provided by <a href="https://cataas.com/" target="_blank" rel="noopener noreferrer">Cat as a Service (CATAAS)</a>
+          &bull;
+          <a href="https://github.com/cfjedimaster/contact-cats" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </span>
+      </div>
+    </footer>
+  </wa-page>
+
+  <!-- Save All Confirmation Dialog -->
+  <wa-dialog label="Save all cats on this page?" x-ref="saveAllDialog">
+    <p class="dialog-copy" x-text="`This will upload square cat photos to Google Contacts for ${unsavedOnPageCount} unsaved contact${unsavedOnPageCount === 1 ? '' : 's'} currently displayed on this page. Photos are uploaded politely in small batches.`"></p>
+    <div slot="footer" class="dialog-footer">
+      <wa-button variant="neutral" appearance="outlined" @click="closeSaveAllDialog()">Cancel</wa-button>
+      <wa-button variant="brand" appearance="accent" @click="confirmSaveAll()">
+        <wa-icon slot="start" name="check-double"></wa-icon>
+        Yes, Save All
+      </wa-button>
+    </div>
+  </wa-dialog>
+</body>
+</html>
